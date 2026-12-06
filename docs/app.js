@@ -19,6 +19,7 @@ import {
   allowanceCalldata,
   approveAndReleaseCalldata,
   approveCalldata,
+  claimAfterDisputeWindowCalldata,
   balanceOfCalldata,
   createInvoiceCalldata,
   decodeInvoice,
@@ -66,6 +67,12 @@ async function waitForReceipt(hash) {
 }
 
 async function sendTx(to, data, label) {
+  // The connect step only warns about a wrong network, so check again
+  // here: a transaction must never go out on another chain.
+  const chainId = await rpc("eth_chainId");
+  if (Number(chainId) !== CHAIN_ID) {
+    throw new Error(`wrong network: switch the wallet to QDay Aevum (${CHAIN_ID}) first`);
+  }
   const hash = await rpc("eth_sendTransaction", [{ from: account, to, data }]);
   setStatus(`${label} sent. Waiting for confirmation...\n${escrowLink(hash)}`);
   const receipt = await waitForReceipt(hash);
@@ -88,22 +95,36 @@ async function refreshBalance() {
     `tUSD8 balance: ${formatUsd8(decodeUint(raw))} (account ${account})`;
 }
 
+function listNote(text) {
+  const p = document.createElement("p");
+  p.className = "muted";
+  p.textContent = text;
+  return p;
+}
+
 async function refreshInvoices() {
   const list = $("invoiceList");
   if (!escrowReady()) {
-    list.innerHTML = '<p class="muted">Set the contract address to list invoices.</p>';
+    list.replaceChildren(listNote("Set the contract address to list invoices."));
     return;
   }
   setStatus("Reading invoices...");
   const countRaw = await readCall(escrowAddress, invoiceCountCalldata());
   const count = Number(decodeUint(countRaw));
   if (count === 0) {
-    list.innerHTML = "<p>No invoices yet.</p>";
+    list.replaceChildren(listNote("No invoices yet."));
     setStatus("Idle.");
     return;
   }
-  list.innerHTML = "";
-  for (let id = count - 1; id >= 0; id--) {
+  // Cap the listing: the count comes from the contract, and a hostile
+  // or broken contract could otherwise make the page loop forever.
+  const MAX_LISTED = 50;
+  const firstId = Math.max(0, count - MAX_LISTED);
+  list.replaceChildren();
+  if (firstId > 0) {
+    list.appendChild(listNote(`Showing the latest ${MAX_LISTED} of ${count} invoices.`));
+  }
+  for (let id = count - 1; id >= firstId; id--) {
     const raw = await readCall(escrowAddress, getInvoiceCalldata(id));
     list.appendChild(renderInvoice(id, decodeInvoice(raw)));
   }
@@ -153,6 +174,10 @@ function actionButtons(id, invoice) {
           sendTx(escrowAddress, openDisputeCalldata(id), "Dispute"));
       }
     }
+    if (isFreelancer && now > Number(invoice.deliveredAt) + DISPUTE_WINDOW_SECONDS) {
+      add("Claim payment (dispute window closed)", () =>
+        sendTx(escrowAddress, claimAfterDisputeWindowCalldata(id), "Claim"));
+    }
   }
   if (invoice.status === 4) { // Disputed
     if (isFreelancer && now <= deadline) {
@@ -177,14 +202,26 @@ function renderInvoice(id, invoice) {
   const date = (seconds) => seconds === 0n
     ? "not set"
     : new Date(Number(seconds) * 1000).toLocaleString();
-  card.innerHTML = `
-    <p><strong>Invoice ${id}</strong> &middot; ${STATUS_NAMES[invoice.status]}</p>
-    <p>Amount: ${formatUsd8(invoice.amount)} tUSD8</p>
-    <p class="mono">Client: ${invoice.client}</p>
-    <p class="mono">Freelancer: ${invoice.freelancer}</p>
-    <p>Deadline: ${date(invoice.deadline)}</p>
-    <p>Delivered: ${date(invoice.deliveredAt)}</p>
-  `;
+  // Build the card with textContent only. The fields come from an
+  // eth_call reply, so they are never interpolated into HTML.
+  const line = (text, className) => {
+    const p = document.createElement("p");
+    if (className) p.className = className;
+    p.textContent = text;
+    return p;
+  };
+  const title = document.createElement("p");
+  const strong = document.createElement("strong");
+  strong.textContent = `Invoice ${id}`;
+  title.append(strong, ` · ${STATUS_NAMES[invoice.status] ?? "Unknown"}`);
+  card.append(
+    title,
+    line(`Amount: ${formatUsd8(invoice.amount)} tUSD8`),
+    line(`Client: ${invoice.client}`, "mono"),
+    line(`Freelancer: ${invoice.freelancer}`, "mono"),
+    line(`Deadline: ${date(invoice.deadline)}`),
+    line(`Delivered: ${date(invoice.deliveredAt)}`),
+  );
   for (const btn of actionButtons(id, invoice)) card.appendChild(btn);
   return card;
 }
@@ -253,6 +290,10 @@ async function connect() {
     return;
   }
   const accounts = await rpc("eth_requestAccounts");
+  if (!accounts || accounts.length === 0) {
+    setStatus("The wallet returned no account.");
+    return;
+  }
   account = accounts[0];
   $("accountLine").textContent = `Connected: ${account}`;
   $("refreshBtn").disabled = false;
@@ -279,7 +320,14 @@ $("createBtn").addEventListener("click", () => createInvoice());
 $("escrowInput").addEventListener("change", (event) => {
   escrowAddress = event.target.value.trim();
   if (isAddress(escrowAddress)) {
-    setStatus("Contract address updated.");
+    // Approvals go to whatever address sits in this field, so call
+    // out any address that differs from the deployed contract.
+    if (escrowAddress.toLowerCase() !== ESCROW_ADDRESS.toLowerCase()) {
+      setStatus("Warning: this is not the deployed escrow address from the " +
+        "project config. Approvals and payments will go to the address you entered.");
+    } else {
+      setStatus("Contract address updated.");
+    }
     refreshInvoices().catch((err) => setStatus(`Failed: ${err.message || err}`));
   }
 });

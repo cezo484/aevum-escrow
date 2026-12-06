@@ -25,6 +25,7 @@ export const SELECTORS = {
   createInvoice: "0x02b175ef",
   markDelivered: "0xeb826a5f",
   approveAndRelease: "0xdcb05611",
+  claimAfterDisputeWindow: "0x986ba1d9",
   refundAfterTimeout: "0x0c4b10d4",
   openDispute: "0x27d00fb0",
   getInvoice: "0x3a23cc0a",
