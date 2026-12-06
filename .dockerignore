@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.git
+broadcast
+cache
+out
+node_modules
+demo
+docs
+test
+*.log

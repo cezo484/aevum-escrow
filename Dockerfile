@@ -10,5 +10,8 @@ WORKDIR /app
 COPY package.json ./
 COPY src/ ./src/
 COPY public/ ./public/
+USER node
 EXPOSE 3000
-CMD ["node", "src/cli.js", "serve"]
+# 0.0.0.0 inside the container only; publish the port explicitly
+# with -p when running. Outside Docker the server binds loopback.
+CMD ["node", "src/cli.js", "serve", "--host", "0.0.0.0"]
