@@ -14,6 +14,9 @@ export function isAddress(value) {
 function wordFromBigInt(value) {
   const v = BigInt(value);
   if (v < 0n) throw new Error("negative values cannot be encoded");
+  // padStart does not truncate, so an oversized value would silently
+  // produce a word longer than 32 bytes and corrupt the calldata.
+  if (v >= 2n ** 256n) throw new Error("value does not fit in uint256");
   return v.toString(16).padStart(64, "0");
 }
 
@@ -43,6 +46,10 @@ export function markDeliveredCalldata(id) {
 
 export function approveAndReleaseCalldata(id) {
   return call(SELECTORS.approveAndRelease, [wordFromBigInt(id)]);
+}
+
+export function claimAfterDisputeWindowCalldata(id) {
+  return call(SELECTORS.claimAfterDisputeWindow, [wordFromBigInt(id)]);
 }
 
 export function refundAfterTimeoutCalldata(id) {
@@ -119,6 +126,9 @@ export function decodeInvoice(hex) {
   }
   const body = hex.slice(2);
   if (body.length < 64 * 7) throw new Error("invoice return data too short");
+  // The address words are sliced as text, so reject anything that is
+  // not plain hex instead of passing provider data through unchecked.
+  if (!/^[0-9a-fA-F]+$/.test(body)) throw new Error("invoice return data is not hex");
   const word = (i) => body.slice(i * 64, (i + 1) * 64);
   const addressAt = (i) => "0x" + word(i).slice(24);
   return {

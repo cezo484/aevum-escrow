@@ -21,7 +21,12 @@ if (command === "demo") {
       process.exit(1);
     }
   }
-  await serve(port);
+  let host = "127.0.0.1";
+  const hostFlag = rest.indexOf("--host");
+  if (hostFlag !== -1 && rest[hostFlag + 1]) {
+    host = rest[hostFlag + 1];
+  }
+  await serve(port, host);
 } else {
   console.log("Usage: node src/cli.js <demo|serve> [--port N]");
   process.exit(command === undefined ? 0 : 1);

@@ -64,6 +64,8 @@ contract FreelanceEscrow {
     error TooEarly();
     error TransferFailed();
     error Reentrancy();
+    error InvalidInvoice();
+    error ReceivedMismatch();
 
     modifier nonReentrant() {
         if (_guard != 1) revert Reentrancy();
@@ -103,7 +105,14 @@ contract FreelanceEscrow {
             status: Status.Created
         });
 
+        // The recorded amount must be what actually arrived. A token
+        // that skims a fee on transfer would otherwise leave the
+        // escrow short against the pooled balance of other invoices.
+        // The reentrancy guard is held across the call, so no escrow
+        // function can run between the two balance reads.
+        uint256 balanceBefore = token.balanceOf(address(this));
         if (!token.transferFrom(msg.sender, address(this), amount)) revert TransferFailed();
+        if (token.balanceOf(address(this)) != balanceBefore + amount) revert ReceivedMismatch();
 
         emit InvoiceCreated(id, msg.sender, freelancer, amount, deadline);
     }
@@ -111,8 +120,8 @@ contract FreelanceEscrow {
     /// @notice The freelancer marks the work delivered. Delivery must
     /// happen on or before the deadline. A disputed invoice can be
     /// delivered again after rework, which restarts the dispute window.
-    function markDelivered(uint256 id) external {
-        Invoice storage invoice = invoices[id];
+    function markDelivered(uint256 id) external nonReentrant {
+        Invoice storage invoice = _invoice(id);
         if (msg.sender != invoice.freelancer) revert NotFreelancer();
         if (invoice.status != Status.Created && invoice.status != Status.Disputed) {
             revert WrongStatus(invoice.status);
@@ -130,7 +139,7 @@ contract FreelanceEscrow {
     /// freelancer. Also works on a disputed invoice when the client
     /// accepts the work after all.
     function approveAndRelease(uint256 id) external nonReentrant {
-        Invoice storage invoice = invoices[id];
+        Invoice storage invoice = _invoice(id);
         if (msg.sender != invoice.client) revert NotClient();
         if (invoice.status != Status.Delivered && invoice.status != Status.Disputed) {
             revert WrongStatus(invoice.status);
@@ -143,11 +152,28 @@ contract FreelanceEscrow {
         emit Released(id, invoice.freelancer, invoice.amount);
     }
 
+    /// @notice The freelancer claims payment when the dispute window
+    /// after delivery closed with no dispute and no approval. Without
+    /// this path the funds would stay locked forever if the client
+    /// simply never acts on a delivered invoice.
+    function claimAfterDisputeWindow(uint256 id) external nonReentrant {
+        Invoice storage invoice = _invoice(id);
+        if (msg.sender != invoice.freelancer) revert NotFreelancer();
+        if (invoice.status != Status.Delivered) revert WrongStatus(invoice.status);
+        if (block.timestamp <= invoice.deliveredAt + DISPUTE_WINDOW) revert TooEarly();
+
+        invoice.status = Status.Released;
+
+        if (!token.transfer(invoice.freelancer, invoice.amount)) revert TransferFailed();
+
+        emit Released(id, invoice.freelancer, invoice.amount);
+    }
+
     /// @notice The client takes the funds back. Allowed in two cases:
     /// the deadline passed with no delivery, or a dispute stayed open
     /// for the full dispute window without a resolution.
     function refundAfterTimeout(uint256 id) external nonReentrant {
-        Invoice storage invoice = invoices[id];
+        Invoice storage invoice = _invoice(id);
         if (msg.sender != invoice.client) revert NotClient();
 
         if (invoice.status == Status.Created) {
@@ -172,8 +198,8 @@ contract FreelanceEscrow {
     /// While disputed, the funds stay locked: the freelancer can deliver
     /// again, the client can still approve, and after the window passes
     /// the client can claim a refund.
-    function openDispute(uint256 id) external {
-        Invoice storage invoice = invoices[id];
+    function openDispute(uint256 id) external nonReentrant {
+        Invoice storage invoice = _invoice(id);
         if (msg.sender != invoice.client) revert NotClient();
         if (invoice.status != Status.Delivered) revert WrongStatus(invoice.status);
         if (block.timestamp > invoice.deliveredAt + DISPUTE_WINDOW) revert DisputeWindowClosed();
@@ -182,6 +208,14 @@ contract FreelanceEscrow {
         invoice.disputeOpenedAt = block.timestamp;
 
         emit DisputeOpened(id, msg.sender, block.timestamp);
+    }
+
+    /// @dev Storage reference for an invoice that must exist. A raw
+    /// mapping read for an unknown id returns a zero struct whose
+    /// status reads as Created, which hides caller mistakes.
+    function _invoice(uint256 id) internal view returns (Invoice storage) {
+        if (id >= nextInvoiceId) revert InvalidInvoice();
+        return invoices[id];
     }
 
     /// @notice Read one invoice in full.
