@@ -67,6 +67,40 @@ contract MockUSD8 {
     }
 }
 
+/// @notice ERC20 stand-in that skims 10 percent on transferFrom while
+/// still returning true, like a fee-on-transfer token.
+contract FeeMockUSD8 {
+    uint256 public totalSupply;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+        totalSupply += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOf[msg.sender] >= amount, "balance");
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(allowance[from][msg.sender] >= amount, "allowance");
+        require(balanceOf[from] >= amount, "balance");
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount - amount / 10;
+        return true;
+    }
+}
+
 contract FreelanceEscrowTest {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -301,6 +335,72 @@ contract FreelanceEscrowTest {
         vm.prank(freelancer);
         vm.expectRevert(FreelanceEscrow.NotClient.selector);
         escrow.openDispute(id);
+    }
+
+    function testClaimAfterDisputeWindow() public {
+        uint256 id = _create();
+        _deliver(id);
+
+        // The client neither approves nor disputes. After the window
+        // the freelancer can claim instead of the funds locking.
+        vm.warp(block.timestamp + 3 days + 1);
+        vm.prank(freelancer);
+        escrow.claimAfterDisputeWindow(id);
+
+        assertEq(token.balanceOf(freelancer), AMOUNT, "freelancer claimed");
+        assertEq(token.balanceOf(address(escrow)), 0, "escrow empty");
+        FreelanceEscrow.Invoice memory invoice = escrow.getInvoice(id);
+        assertTrue(invoice.status == FreelanceEscrow.Status.Released, "status released");
+    }
+
+    function testClaimBeforeWindowEndsReverts() public {
+        uint256 id = _create();
+        _deliver(id);
+        vm.prank(freelancer);
+        vm.expectRevert(FreelanceEscrow.TooEarly.selector);
+        escrow.claimAfterDisputeWindow(id);
+    }
+
+    function testClaimByNonFreelancerReverts() public {
+        uint256 id = _create();
+        _deliver(id);
+        vm.warp(block.timestamp + 3 days + 1);
+        vm.prank(client);
+        vm.expectRevert(FreelanceEscrow.NotFreelancer.selector);
+        escrow.claimAfterDisputeWindow(id);
+    }
+
+    function testClaimOnDisputedInvoiceReverts() public {
+        uint256 id = _create();
+        _deliver(id);
+        vm.prank(client);
+        escrow.openDispute(id);
+        vm.warp(block.timestamp + 3 days + 1);
+        vm.prank(freelancer);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                FreelanceEscrow.WrongStatus.selector, FreelanceEscrow.Status.Disputed
+            )
+        );
+        escrow.claimAfterDisputeWindow(id);
+    }
+
+    function testUnknownInvoiceReverts() public {
+        vm.prank(freelancer);
+        vm.expectRevert(FreelanceEscrow.InvalidInvoice.selector);
+        escrow.markDelivered(999);
+    }
+
+    function testFeeOnTransferTokenReverts() public {
+        FeeMockUSD8 feeToken = new FeeMockUSD8();
+        FreelanceEscrow feeEscrow = new FreelanceEscrow(address(feeToken));
+        feeToken.mint(client, CLIENT_FUNDS);
+        vm.prank(client);
+        feeToken.approve(address(feeEscrow), CLIENT_FUNDS);
+
+        vm.prank(client);
+        vm.expectRevert(FreelanceEscrow.ReceivedMismatch.selector);
+        feeEscrow.createInvoice(freelancer, AMOUNT, block.timestamp + 7 days);
     }
 
     function testInvoiceCountAndGetter() public {

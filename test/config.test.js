@@ -31,7 +31,7 @@ test("selectors are four byte values", () => {
   for (const [name, selector] of Object.entries(SELECTORS)) {
     assert.match(selector, /^0x[0-9a-f]{8}$/, name);
   }
-  assert.equal(Object.keys(SELECTORS).length, 12);
+  assert.equal(Object.keys(SELECTORS).length, 13);
 });
 
 test("status names cover the contract enum", () => {

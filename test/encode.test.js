@@ -8,6 +8,7 @@ import {
   allowanceCalldata,
   approveAndReleaseCalldata,
   approveCalldata,
+  claimAfterDisputeWindowCalldata,
   balanceOfCalldata,
   createInvoiceCalldata,
   decodeInvoice,
@@ -51,6 +52,7 @@ test("single id calls match cast", () => {
   assert.equal(approveAndReleaseCalldata(3n), "0xdcb05611" + tail);
   assert.equal(refundAfterTimeoutCalldata(3n), "0x0c4b10d4" + tail);
   assert.equal(openDisputeCalldata(3n), "0x27d00fb0" + tail);
+  assert.equal(claimAfterDisputeWindowCalldata(3n), "0x986ba1d9" + tail);
 });
 
 test("read calls match cast", () => {
@@ -74,6 +76,7 @@ test("read calls match cast", () => {
 test("bad inputs throw", () => {
   assert.throws(() => createInvoiceCalldata("not-an-address", 1n, 1n), /not an address/);
   assert.throws(() => markDeliveredCalldata(-1n), /negative/);
+  assert.throws(() => markDeliveredCalldata(2n ** 256n), /uint256/);
 });
 
 test("tUSD8 amounts parse and format", () => {
@@ -124,4 +127,5 @@ test("invoice decoding", () => {
   assert.equal(invoice.disputeOpenedAt, 0n);
   assert.equal(invoice.status, 1);
   assert.throws(() => decodeInvoice("0x1234"), /too short/);
+  assert.throws(() => decodeInvoice("0x" + "zz".repeat(224)), /not hex/);
 });

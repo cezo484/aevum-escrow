@@ -37,3 +37,14 @@ test("unknown paths return 404", async () => {
     assert.equal(res.status, 404);
   });
 });
+
+test("responses carry security headers and reject writes", async () => {
+  await withServer(async (base) => {
+    const page = await fetch(`${base}/`);
+    assert.match(page.headers.get("content-security-policy"), /default-src 'self'/);
+    assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+
+    const post = await fetch(`${base}/`, { method: "POST" });
+    assert.equal(post.status, 405);
+  });
+});
